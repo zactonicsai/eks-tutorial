@@ -1,3 +1,23 @@
+# What Cost
+```
+[INFO]  What you have right now:
+ SUMMARY BY SERVICE
+══════════════════════════════════════════════════════════════════════════════
+
+  EC2 instances                            $    121.47 / month
+  EKS control plane                        $     73.00 / month
+  NAT gateways                             $     32.85 / month
+  EBS volumes                              $     13.60 / month
+  VPC endpoints                            $      0.00 / month
+  Elastic IPs (idle)                       $      0.00 / month
+  CloudWatch Logs storage                  $      0.00 / month
+  ----------------------------------------------------------------
+  TOTAL (estimated)                        $    240.92 / month
+                                           $      8.03 / day
+
+```
+-----
+
 # ./scripts/02-networking
 
 ```

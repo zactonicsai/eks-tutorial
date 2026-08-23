@@ -41,3 +41,45 @@ warn() { printf "\033[1;33m[WARN]\033[0m  %s\n" "$*"; }
 die()  { printf "\033[1;31m[FAIL]\033[0m  %s\n" "$*" >&2; exit 1; }
 
 need() { command -v "$1" >/dev/null 2>&1 || die "Missing required tool: $1"; }
+
+# ---------------------------------------------------------------------------
+# Helpers used by the destroy scripts
+# ---------------------------------------------------------------------------
+
+# DRY_RUN=1 ./9x-destroy-*.sh  prints what WOULD happen and changes nothing.
+DRY_RUN="${DRY_RUN:-0}"
+
+# run <command...>  -- executes, or just prints when DRY_RUN=1.
+# Failures are tolerated on purpose: teardown must keep going when a resource
+# has already been deleted by hand.
+run() {
+  if [ "$DRY_RUN" = "1" ]; then
+    printf "\033[2m[dry-run]\033[0m %s\n" "$*"
+    return 0
+  fi
+  "$@" || warn "command failed (continuing): $*"
+}
+
+# confirm <prompt> -- requires the exact word DELETE. Set FORCE=1 to skip,
+# which is what CI and the orchestrator use.
+confirm() {
+  [ "${FORCE:-0}" = "1" ] && return 0
+  [ "$DRY_RUN" = "1" ] && return 0
+  local answer
+  read -rp "$(printf '\033[1;31m%s\033[0m\nType DELETE to continue: ' "$1")" answer
+  [ "$answer" = "DELETE" ] || die "Aborted."
+}
+
+# wait_gone <description> <check-command...> -- poll until the check fails
+wait_gone() {
+  local desc="$1"; shift
+  [ "$DRY_RUN" = "1" ] && return 0
+  local i=0
+  while "$@" >/dev/null 2>&1; do
+    i=$((i+1))
+    [ "$i" -gt 60 ] && { warn "$desc still present after 5 minutes, moving on"; return 0; }
+    printf "\r  waiting for %s to disappear... %ds" "$desc" "$((i*5))"
+    sleep 5
+  done
+  printf "\r  %s is gone.%-30s\n" "$desc" ""
+}

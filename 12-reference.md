@@ -145,6 +145,42 @@ aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName'
 
 ---
 
+## 🔧 Cost and teardown cheat sheet
+
+```bash
+# WHAT IS RUNNING AND WHAT DOES IT COST?
+./11-cost-audit.sh                    # this region
+./11-cost-audit.sh --all-regions      # ⭐ finds the forgotten NAT in eu-west-1
+./11-cost-audit.sh --orphans-only     # just the waste
+
+# SAFE CLEANUP - run monthly on any AWS account
+DRY_RUN=1 ./90-destroy-orphans.sh     # preview
+./90-destroy-orphans.sh               # delete unattached volumes, idle EIPs,
+                                      # target-less LBs, stale ENIs; set log retention
+
+# LAYERED TEARDOWN - always DRY_RUN first
+DRY_RUN=1 ./99-teardown.sh            # preview the whole thing
+./99-teardown.sh                      # 91 -> 96 in order, then audit
+./99-teardown.sh --from 93            # resume after a failure
+FORCE=1 ./93-destroy-nodegroups.sh    # no prompt (CI)
+
+# WITH TERRAFORM
+./91-destroy-workloads.sh             # STILL required - Terraform cannot see
+cd terraform && terraform destroy     # controller-created ALBs
+
+# THE REAL BILL (not an estimate)
+aws ce get-cost-and-usage \
+  --time-period Start=$(date -u +%Y-%m-01),End=$(date -u +%Y-%m-%d) \
+  --granularity MONTHLY --metrics UnblendedCost \
+  --group-by Type=DIMENSION,Key=SERVICE
+```
+
+**Teardown order, and why:** workloads (their ENIs block the VPC) → Helm (Argo
+first, or selfHeal reinstalls) → node groups (before the cluster, or EC2 is
+orphaned) → cluster → network → IAM.
+
+---
+
 ## 🔧 PromQL cheat sheet
 
 ```promql
@@ -315,6 +351,10 @@ usable = 2^(32 − prefix) − 5
 
 **Operations**
 - [ ] Billing alarm
+- [ ] `11-cost-audit.sh --all-regions` on a monthly schedule
+- [ ] `90-destroy-orphans.sh` run monthly
+- [ ] Every log group has a retention policy
+- [ ] Calendar reminder before the Kubernetes version leaves standard support
 - [ ] Documented teardown order
 - [ ] Runbooks linked from every alert
 - [ ] Upgrade schedule with a maintenance window

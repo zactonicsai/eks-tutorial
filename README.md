@@ -65,7 +65,7 @@ This lab costs roughly **$6–8 per day** if you leave it running:
 | ~110 GB of gp3 EBS | **~$9/mo** |
 | **Total** | **~$240/mo, or ~$8/day** |
 
-**Run `scripts/99-teardown.sh` (or `terraform destroy`) when you finish for the day.** Set a billing alarm right now:
+**Run `scripts/99-teardown.sh` (or `terraform destroy`) when you finish for the day**, then `scripts/11-cost-audit.sh` to prove nothing is still billing. Set a billing alarm right now:
 
 ```bash
 aws budgets create-budget --account-id "$(aws sts get-caller-identity --query Account --output text)" \
@@ -159,7 +159,11 @@ Open <http://localhost:3000>, log in as `admin`, and open the dashboard **"Node 
 ### Step 7 — Turn it off
 
 ```bash
-cd terraform && terraform destroy     # or: scripts/99-teardown.sh
+./91-destroy-workloads.sh            # ALWAYS first - releases LBs and volumes
+cd ../terraform && terraform destroy  # or: scripts/99-teardown.sh
+
+# then confirm nothing is left billing
+cd ../scripts && ./11-cost-audit.sh
 ```
 
 ---
@@ -177,4 +181,3 @@ Each phase file has the same shape:
 7. **📝 Quiz** — 6–8 questions
 
 Do not skip the quizzes. If you can answer them you can debug the thing at 2am. Answers are in `11-quiz-answers.md`.
-# eks-tutorial

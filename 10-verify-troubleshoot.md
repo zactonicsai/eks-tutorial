@@ -248,6 +248,145 @@ aws elbv2 describe-load-balancers --query 'LoadBalancers[].{Name:LoadBalancerNam
 
 ---
 
+---
+
+## 💰 The cost audit script
+
+`scripts/11-cost-audit.sh` answers the question you should ask every Monday: **what is still running, and what is it costing me?** It uses only `describe`/`list` calls, so it creates nothing and deletes nothing — it is always safe to run.
+
+```bash
+./11-cost-audit.sh                 # current region
+./11-cost-audit.sh --all-regions   # every enabled region
+./11-cost-audit.sh --orphans-only  # just the waste
+```
+
+It walks ten services, prints a line per resource with an estimated monthly cost, subtotals each service, and finishes with a grand total and a list of orphans.
+
+```
+EKS CONTROL PLANES
+  learn-eks-dev            v1.33  ACTIVE                      $    73.00
+EC2 INSTANCES
+  2x t3.large              learn-eks-dev                      $   121.47
+  1x t3.medium             learn-eks-dev (spot est.)          $     9.11
+EBS VOLUMES
+  vol-aaa                  50GB gp3  attached to i-123        $     4.00
+  vol-bbb                  100GB gp2  ORPHANED - nothing attached  $ 10.00
+NAT GATEWAYS
+  nat-abc                  in vpc-123  + per-GB data charges  $    32.85
+...
+  TOTAL (estimated)                              $    288.76 / month
+                                                 $      9.63 / day
+
+ORPHANED RESOURCES - money for nothing
+  ! EBS volume vol-bbb (100GB gp2) — $10.00/mo for nothing
+  ! Elastic IP 5.6.7.8 — $3.65/mo, release it
+  ! Load balancer k8s-shared-abc has no target groups — $16.43/mo
+  ! Log group /aws/eks/... has no retention policy — it grows forever
+```
+
+### What counts as an orphan
+
+The script flags four things that are pure waste, because **nothing is using them**:
+
+| Orphan | How it happens | Cost |
+|---|---|---|
+| EBS volume in state `available` | A StatefulSet was deleted; Kubernetes **never** deletes its PVCs | $0.08/GB-mo |
+| Elastic IP with no `AssociationId` | A NAT Gateway was deleted but the IP was not released | $3.65/mo |
+| Load balancer with zero target groups | A Service or Ingress was deleted after its controller was already gone | ~$16/mo |
+| Log group with `retentionInDays: null` | EKS created it for you, and its default is **never expire** | grows forever |
+
+> ⭐ **`--all-regions` is the one that finds real money.** Nearly everyone eventually has a NAT Gateway or a load balancer running in a region they experimented in once and forgot about. It takes a few minutes to scan and skips empty regions.
+
+### What the estimate deliberately excludes
+
+The numbers are **public on-demand list prices for us-east-1**, hard-coded in a table at the top of the script. They ignore Savings Plans, Reserved Instances, real Spot pricing, and the free tier. Also **not** counted:
+
+- NAT Gateway **per-GB data processing** (~$0.045/GB) — often larger than the hourly charge
+- Load balancer **LCU** charges
+- CloudWatch Logs **ingest** (~$0.50/GB, versus $0.03/GB storage)
+- S3, and data transfer out
+
+Treat the total as *"the order of magnitude I am burning."* For an actual invoice:
+
+```bash
+aws ce get-cost-and-usage \
+  --time-period Start=$(date -u +%Y-%m-01),End=$(date -u +%Y-%m-%d) \
+  --granularity MONTHLY --metrics UnblendedCost \
+  --group-by Type=DIMENSION,Key=SERVICE
+```
+
+> ⚠️ **The script flags any cluster on an old minor version in red.** EKS charges **$0.60/hour instead of $0.10** once a version falls out of standard support — six times the price, applied automatically, with no email warning. A forgotten cluster on an old version costs $438/month instead of $73.
+
+---
+
+## 🧹 The destroy scripts
+
+There is one script per layer, so you can tear down surgically instead of all-or-nothing.
+
+| Script | Deletes | Safe to run alone? |
+|---|---|---|
+| `90-destroy-orphans.sh` | Only things nothing is using | ✅ **Yes — run this monthly on any account** |
+| `91-destroy-workloads.sh` | LoadBalancer Services, Ingresses, PVCs | ✅ Yes (deletes data on the PVCs) |
+| `92-destroy-observability.sh` | Argo CD, Prometheus, Grafana | ✅ Yes |
+| `93-destroy-nodegroups.sh` | All managed node groups | ⚠️ Kills every pod |
+| `94-destroy-cluster.sh` | Add-ons + control plane | ⚠️ Irreversible |
+| `95-destroy-network.sh` | NAT, EIPs, subnets, VPC | ⚠️ Irreversible |
+| `96-destroy-iam.sh` | Roles, log groups, KMS key | ⚠️ Irreversible |
+| `99-teardown.sh` | Runs 91→96 in order, then audits | ⚠️ **Everything** |
+
+**Every one of them supports:**
+
+```bash
+DRY_RUN=1 ./95-destroy-network.sh    # print every action, change nothing
+FORCE=1   ./93-destroy-nodegroups.sh # skip the confirmation prompt (CI)
+./99-teardown.sh --from 93           # resume after a failure
+```
+
+> ⭐ **Always run `DRY_RUN=1` first.** Every destroy script prints exactly the AWS commands it would run. It costs you ten seconds and has saved people from deleting the wrong cluster.
+
+### Why the order is what it is
+
+This is the whole reason the scripts are split up:
+
+```
+91 workloads    Kubernetes objects own real AWS resources. A LoadBalancer
+                Service creates an ELB and an ENI INSIDE YOUR SUBNET. AWS did
+                not create it, so step 95 cannot delete it — and an ENI in a
+                subnet blocks the subnet, which blocks the VPC.
+     ↓
+92 helm         Argo CD FIRST. Delete the monitoring stack while Argo is still
+                watching it with selfHeal on, and Argo simply puts it back.
+     ↓
+93 nodegroups   Before the cluster. Deleting a cluster with live node groups
+                orphans the Auto Scaling Groups and their EC2 instances, which
+                keep billing and are awkward to find later.
+     ↓
+94 cluster      Stops the $73/month.
+     ↓
+95 network      ENIs → NAT → EIP → endpoints → subnets → routes → IGW → SGs → VPC
+     ↓
+96 iam          Roles, log groups, KMS.
+```
+
+> ⚠️ **`DependencyViolation` is AWS's way of saying "something still needs this," and it never tells you what.** Ninety percent of the time the answer is an ENI left behind by a LoadBalancer Service. That is why step 91 exists and why it comes first.
+
+### Two things that surprise people
+
+**KMS keys cannot be deleted immediately.** `96-destroy-iam.sh` *schedules* deletion 7 days out (the minimum AWS allows) and the key bills ~$1/month until then. The waiting period is deliberate: deleting a key destroys every secret ever encrypted with it, permanently.
+
+**Helm does not delete StatefulSet PVCs.** `helm uninstall kube-prom-stack` leaves the Prometheus and Grafana volumes behind, still billing. This is by design — Kubernetes protects your data — but it is the single most common source of *"why am I still paying for EBS after I deleted everything?"* Step 92 deletes them explicitly.
+
+### Using these with Terraform
+
+If you built with Terraform, use `terraform destroy` — but **still run `91-destroy-workloads.sh` first.** Terraform has no idea the AWS Load Balancer Controller created an ALB, so it will hang on the VPC exactly the same way.
+
+```bash
+./91-destroy-workloads.sh     # let the controllers clean up AWS
+cd terraform && terraform destroy
+./11-cost-audit.sh            # confirm
+```
+
+
 ## 🧹 Teardown — order matters
 
 > ⚠️ **The #1 teardown failure:** `terraform destroy` hangs for 20+ minutes on the VPC with `DependencyViolation`. **Cause:** a `Service type: LoadBalancer` created an AWS load balancer and an ENI that Terraform does not know about. Terraform cannot delete a subnet containing an ENI it did not create.

@@ -1,0 +1,35 @@
+# Default-deny, then allow exactly what is needed. Requires the VPC CNI's
+# network policy support, which we enabled in Phase 6.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: web
+spec:
+  podSelector: {}          # {} means EVERY pod in this namespace
+  policyTypes: ["Ingress"] # no rules listed = deny all inbound
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-web-traffic
+  namespace: web
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: hello-world
+  policyTypes: ["Ingress"]
+  ingress:
+    # Let the load balancer / anything in the VPC reach the web port.
+    - from:
+        - ipBlock:
+            cidr: 10.0.0.0/16
+      ports:
+        - { protocol: TCP, port: 8080 }
+    # Let Prometheus scrape the sidecar.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports:
+        - { protocol: TCP, port: 9113 }

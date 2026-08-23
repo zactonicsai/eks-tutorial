@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: web
+  labels:
+    # Pod Security Admission. "restricted" is the strictest built-in profile:
+    # no root, no privilege escalation, no host mounts. Enforce it from day one
+    # on a new namespace - retrofitting it later is painful.
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

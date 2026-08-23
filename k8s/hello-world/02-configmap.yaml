@@ -1,0 +1,54 @@
+# The page nginx will serve, and the nginx config that exposes /stub_status
+# so Prometheus has something to scrape.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hello-world-content
+  namespace: web
+data:
+  index.html: |
+    <!doctype html>
+    <html lang="en">
+      <head><meta charset="utf-8"><title>Hello from EKS</title></head>
+      <body style="font-family:system-ui;text-align:center;padding-top:12vh">
+        <h1>Hello, world 👋</h1>
+        <p>Served by nginx on Amazon EKS.</p>
+        <p>Pod: <strong id="host">…</strong></p>
+        <script>fetch('/whoami').then(r=>r.text()).then(t=>host.textContent=t)</script>
+      </body>
+    </html>
+
+  default.conf: |
+    server {
+      listen 8080;                    # NOT 80 - see the gotcha about port 80
+      server_name _;
+
+      root /usr/share/nginx/html;
+      index index.html;
+
+      location / {
+        try_files $uri $uri/ =404;
+      }
+
+      # Returns the pod name, injected as an env var by the Downward API.
+      location = /whoami {
+        default_type text/plain;
+        return 200 "${POD_NAME}\n";
+      }
+
+      # A cheap endpoint for the readiness probe. Returning 200 with no body
+      # is faster and generates less log noise than serving index.html.
+      location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+      }
+
+      # nginx's built-in metrics. The exporter sidecar reads this.
+      location = /stub_status {
+        stub_status;
+        access_log off;
+        allow 127.0.0.1;              # sidecar only - never expose this
+        deny all;
+      }
+    }

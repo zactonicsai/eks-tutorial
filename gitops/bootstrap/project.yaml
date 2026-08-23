@@ -1,0 +1,41 @@
+# An AppProject is a fence. It says which repos, clusters, and kinds of object
+# a group of Applications is allowed to touch. Without one, everything runs in
+# the "default" project which allows literally anything.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform
+  namespace: argocd
+spec:
+  description: Platform/infra workloads owned by the platform team
+
+  # Only these git repos may be deployed from.
+  sourceRepos:
+    - https://github.com/YOUR-ORG/eks-gitops.git
+    - https://prometheus-community.github.io/helm-charts
+    - https://argoproj.github.io/argo-helm
+
+  # Only these cluster+namespace pairs may be deployed to.
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: monitoring
+    - server: https://kubernetes.default.svc
+      namespace: argocd
+    - server: https://kubernetes.default.svc
+      namespace: demo
+
+  # Cluster-scoped objects this project may create (CRDs, ClusterRoles...).
+  clusterResourceWhitelist:
+    - group: "*"
+      kind: "*"
+
+  namespaceResourceWhitelist:
+    - group: "*"
+      kind: "*"
+
+  # Explicitly forbid the dangerous ones.
+  namespaceResourceBlacklist:
+    - group: ""
+      kind: ResourceQuota
+    - group: ""
+      kind: LimitRange

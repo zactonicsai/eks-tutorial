@@ -1,0 +1,84 @@
+# SIMPLE FORM: chart from upstream, values written inline in this file.
+# Good for learning. For real work prefer 01-monitoring-multisource.yaml,
+# which keeps the values in your own repo where they get code-reviewed.
+#
+# NOTE: an Application uses EITHER `source:` (one) OR `sources:` (many).
+# Never both - Argo rejects it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kube-prometheus-stack
+  namespace: argocd
+  annotations:
+    # Sync waves control ORDER. Lower numbers go first. Monitoring should be
+    # up before your apps, so it captures their very first metrics.
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: platform
+
+  source:
+    repoURL: https://prometheus-community.github.io/helm-charts
+    chart: kube-prometheus-stack
+    targetRevision: 65.5.0        # PIN THE VERSION. Never use a floating tag.
+    helm:
+      releaseName: kube-prom-stack
+      values: |
+        kubeControllerManager: { enabled: false }
+        kubeScheduler:         { enabled: false }
+        kubeEtcd:              { enabled: false }
+        prometheus:
+          prometheusSpec:
+            retention: 15d
+            serviceMonitorSelectorNilUsesHelmValues: false
+            podMonitorSelectorNilUsesHelmValues: false
+            ruleSelectorNilUsesHelmValues: false
+            storageSpec:
+              volumeClaimTemplate:
+                spec:
+                  storageClassName: gp3
+                  accessModes: ["ReadWriteOnce"]
+                  resources: { requests: { storage: 50Gi } }
+        grafana:
+          admin:
+            existingSecret: grafana-admin
+            userKey: admin-user
+            passwordKey: admin-password
+          persistence:
+            enabled: true
+            storageClassName: gp3
+            size: 10Gi
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+
+      # ---------------------------------------------------------------
+      # GOTCHA - THE #1 ARGO + PROMETHEUS FAILURE
+      # The Prometheus Operator CRDs are HUGE. A normal `kubectl apply`
+      # stores the whole object in a metadata annotation, and annotations
+      # are capped at 262144 bytes. You get:
+      #   "metadata.annotations: Too long: must have at most 262144 bytes"
+      # ServerSideApply skips that annotation entirely and fixes it.
+      # ---------------------------------------------------------------
+      - ServerSideApply=true
+      - RespectIgnoreDifferences=true
+
+  ignoreDifferences:
+    # The operator injects a CA bundle after apply; ignore it or Argo will
+    # report OutOfSync forever.
+    - group: admissionregistration.k8s.io
+      kind: MutatingWebhookConfiguration
+      jqPathExpressions: ['.webhooks[]?.clientConfig.caBundle']
+    - group: admissionregistration.k8s.io
+      kind: ValidatingWebhookConfiguration
+      jqPathExpressions: ['.webhooks[]?.clientConfig.caBundle']
+    - group: apiextensions.k8s.io
+      kind: CustomResourceDefinition
+      jsonPointers: ['/status']

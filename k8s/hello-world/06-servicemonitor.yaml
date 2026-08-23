@@ -1,0 +1,53 @@
+# This is the piece that connects Phase 6B to Phase 7. Ship it beside the app
+# and Prometheus starts scraping the moment the app deploys.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: hello-world
+  namespace: web
+  labels:
+    app.kubernetes.io/name: hello-world
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hello-world   # matches the SERVICE's labels
+  namespaceSelector:
+    matchNames: ["web"]
+  endpoints:
+    - port: metrics      # ⚠️ the Service port NAME, never a number
+      interval: 30s
+      scrapeTimeout: 10s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: hello-world
+  namespace: web
+  labels:
+    app.kubernetes.io/name: hello-world
+spec:
+  groups:
+    - name: hello-world.rules
+      rules:
+        - alert: HelloWorldDown
+          expr: up{job="hello-world"} == 0
+          for: 5m
+          labels: { severity: critical, team: platform }
+          annotations:
+            summary: "hello-world is not being scraped ({{ $labels.instance }})"
+            runbook_url: "https://wiki.example.com/runbooks/hello-world"
+
+        - alert: HelloWorldNoReadyReplicas
+          expr: kube_deployment_status_replicas_available{namespace="web", deployment="hello-world"} == 0
+          for: 2m
+          labels: { severity: critical, team: platform }
+          annotations:
+            summary: "hello-world has zero ready replicas"
+
+        - alert: HelloWorldHighConnectionRate
+          # nginx_connections_accepted is a COUNTER, so use rate().
+          expr: rate(nginx_connections_accepted[5m]) > 500
+          for: 10m
+          labels: { severity: warning, team: platform }
+          annotations:
+            summary: "hello-world accepting >500 conn/s on {{ $labels.pod }}"

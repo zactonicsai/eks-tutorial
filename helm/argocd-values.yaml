@@ -1,0 +1,68 @@
+# ===========================================================================
+# Argo CD values. Chart: argo/argo-cd
+# ===========================================================================
+
+global:
+  domain: argocd.example.com   # only matters if you enable Ingress
+
+configs:
+  params:
+    # We terminate TLS at the load balancer, so tell the Argo server to serve
+    # plain HTTP internally. Skip this and you get an infinite redirect loop -
+    # the single most common Argo-behind-an-ALB bug.
+    server.insecure: true
+
+  cm:
+    # Let Argo render Helm charts that use Kustomize and vice versa.
+    kustomize.buildOptions: "--enable-helm"
+
+    # Stop Argo from screaming "OutOfSync" about fields that the API server
+    # or an admission webhook rewrites after apply.
+    resource.customizations.ignoreDifferences.admissionregistration.k8s.io_MutatingWebhookConfiguration: |
+      jqPathExpressions:
+        - '.webhooks[]?.clientConfig.caBundle'
+    resource.customizations.ignoreDifferences.admissionregistration.k8s.io_ValidatingWebhookConfiguration: |
+      jqPathExpressions:
+        - '.webhooks[]?.clientConfig.caBundle'
+    # Ignore replica drift caused by HPA.
+    resource.customizations.ignoreDifferences.apps_Deployment: |
+      jqPathExpressions:
+        - '.spec.replicas'
+
+    timeout.reconciliation: 180s   # how often Argo polls git (default 180s)
+
+  rbac:
+    policy.default: role:readonly
+    policy.csv: |
+      p, role:platform, applications, *, */*, allow
+      p, role:platform, clusters, get, *, allow
+      g, platform-team, role:platform
+
+controller:
+  replicas: 1
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits:   { memory: 2Gi }
+
+repoServer:
+  replicas: 2
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { memory: 1Gi }   # bump this if big Helm charts OOM-kill
+
+server:
+  replicas: 2
+  service:
+    type: ClusterIP     # switch to LoadBalancer or add Ingress when ready
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits:   { memory: 512Mi }
+
+applicationSet:
+  replicas: 1
+
+dex:
+  enabled: false        # turn on only if you wire up SSO
+
+redis-ha:
+  enabled: false        # set true in production for HA

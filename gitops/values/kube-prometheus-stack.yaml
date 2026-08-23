@@ -1,0 +1,221 @@
+# ===========================================================================
+# kube-prometheus-stack values, tuned for EKS.
+# Chart: prometheus-community/kube-prometheus-stack
+# ===========================================================================
+
+# --------------------------------------------------------------------------
+# GOTCHA #1 - THE BIGGEST ONE ON EKS
+# AWS runs the control plane for you. You CANNOT reach etcd, the scheduler,
+# or the controller-manager. The chart ships ServiceMonitors for them anyway.
+# Leave them on and you get permanently-firing "TargetDown" alerts on day one,
+# and people stop trusting alerts. Turn them OFF.
+# --------------------------------------------------------------------------
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+
+# kube-proxy IS reachable, but only after you set metricsBindAddress=0.0.0.0.
+# We did that in Phase 6. If you skipped it, set enabled: false here.
+kubeProxy:
+  enabled: true
+
+kubeApiServer:
+  enabled: true
+
+kubelet:
+  enabled: true
+  serviceMonitor:
+    # cAdvisor gives you per-container CPU/memory. You want this.
+    cAdvisor: true
+    probes: true
+
+# ===========================================================================
+# PROMETHEUS
+# ===========================================================================
+prometheus:
+  prometheusSpec:
+    # ---- How long to keep data ----
+    retention: 15d
+    retentionSize: 40GB   # hard stop so the disk cannot fill and crash-loop
+
+    # ---- Storage ----
+    # WITHOUT this block Prometheus uses emptyDir and you lose ALL history
+    # every time the pod restarts. This is the #2 most common mistake.
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp3
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 50Gi
+
+    # ---- Resources ----
+    # Prometheus is memory-hungry. Rough rule: ~4KB of RAM per active series.
+    # 1M series ~= 4GB just for the head block, before query overhead.
+    resources:
+      requests:
+        cpu: 500m
+        memory: 2Gi
+      limits:
+        # NOTE: no CPU limit on purpose. CPU limits cause throttling that
+        # makes Prometheus miss scrapes. Memory limit protects the node.
+        memory: 6Gi
+
+    # ---- Discovery scope ----
+    # false = discover ServiceMonitors in EVERY namespace, not just ones with
+    # the release label. This is what most people actually want.
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    probeSelectorNilUsesHelmValues: false
+    scrapeConfigSelectorNilUsesHelmValues: false
+
+    # ---- External labels: essential once you have >1 cluster ----
+    externalLabels:
+      cluster: learn-eks-dev
+      region: us-east-1
+
+    # ---- Spread replicas so one node loss does not blind you ----
+    replicas: 1   # bump to 2 in prod (with Thanos or AMP for dedup)
+
+    # ---- Cardinality guard rails ----
+    # Runaway label cardinality is the #1 way people blow up Prometheus.
+    enforcedSampleLimit: 50000
+    enforcedLabelLimit: 60
+
+  service:
+    type: ClusterIP   # never expose Prometheus directly; it has NO auth
+
+# ===========================================================================
+# ALERTMANAGER
+# ===========================================================================
+alertmanager:
+  alertmanagerSpec:
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: gp3
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 10Gi
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits:   { memory: 256Mi }
+
+  config:
+    route:
+      group_by: ["namespace", "alertname"]
+      group_wait: 30s          # wait 30s to batch alerts that fire together
+      group_interval: 5m
+      repeat_interval: 12h
+      receiver: "null"
+      routes:
+        # The chart ships a "Watchdog" alert that fires ALWAYS on purpose -
+        # it proves the pipeline is alive. Route it to a dead end.
+        - matchers: ["alertname = Watchdog"]
+          receiver: "null"
+        - matchers: ["severity = critical"]
+          receiver: "null"     # <-- replace with your Slack/PagerDuty receiver
+    receivers:
+      - name: "null"
+      # - name: slack
+      #   slack_configs:
+      #     - api_url_file: /etc/alertmanager/secrets/slack/url
+      #       channel: "#alerts"
+
+# ===========================================================================
+# GRAFANA
+# ===========================================================================
+grafana:
+  enabled: true
+
+  # Do NOT hard-code a password here - this file goes in git.
+  # Create the secret first (see 07-observability.sh), then reference it.
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+
+  persistence:
+    enabled: true
+    storageClassName: gp3
+    size: 10Gi
+
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { memory: 512Mi }
+
+  # Pre-load useful community dashboards by their grafana.com ID.
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+        - name: default
+          orgId: 1
+          folder: ""
+          type: file
+          disableDeletion: false
+          editable: true
+          options:
+            path: /var/lib/grafana/dashboards/default
+
+  dashboards:
+    default:
+      node-exporter-full:
+        gnetId: 1860        # the famous node dashboard
+        revision: 37
+        datasource: Prometheus
+      kubernetes-cluster:
+        gnetId: 315
+        revision: 3
+        datasource: Prometheus
+      kube-state-metrics-v2:
+        gnetId: 13332
+        revision: 12
+        datasource: Prometheus
+
+  grafana.ini:
+    server:
+      root_url: "%(protocol)s://%(domain)s/"
+    users:
+      viewers_can_edit: false
+    auth.anonymous:
+      enabled: false      # keep this false
+    analytics:
+      check_for_updates: false
+
+  service:
+    type: ClusterIP
+
+# ===========================================================================
+# NODE EXPORTER + KUBE-STATE-METRICS
+# ===========================================================================
+prometheus-node-exporter:
+  resources:
+    requests: { cpu: 20m, memory: 32Mi }
+    limits:   { memory: 64Mi }
+  # It must run on every node, including tainted ones, or you get blind spots.
+  tolerations:
+    - operator: Exists
+
+kube-state-metrics:
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits:   { memory: 512Mi }
+  metricLabelsAllowlist:
+    # Expose your own pod labels as Prometheus labels so you can group by team.
+    - pods=[app.kubernetes.io/name,team]
+    - deployments=[app.kubernetes.io/name,team]
+
+# ===========================================================================
+# CRDs
+# ===========================================================================
+crds:
+  # Helm installs CRDs on first install but NEVER upgrades them.
+  # See the upgrade runbook in Phase 7 for how to handle version bumps.
+  enabled: true

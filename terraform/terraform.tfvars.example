@@ -1,0 +1,21 @@
+# Copy to terraform.tfvars and edit.
+region             = "us-east-1"
+project_name       = "learn-eks"
+environment        = "dev"
+kubernetes_version = "1.33"
+
+az_count           = 2
+single_nat_gateway = true   # set false for production
+
+node_instance_types = ["t3.large"]
+node_capacity_type  = "ON_DEMAND"
+node_desired_size   = 2
+node_min_size       = 2
+node_max_size       = 4
+
+# TIGHTEN THIS. Find your IP with: curl -s https://checkip.amazonaws.com
+public_api_access_cidrs = ["0.0.0.0/0"]
+
+admin_principal_arns = [
+  # "arn:aws:iam::111122223333:role/YourAdminRole",
+]

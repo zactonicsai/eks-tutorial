@@ -1,0 +1,51 @@
+# A PodDisruptionBudget protects you during VOLUNTARY disruption - node
+# upgrades, drains, autoscaler scale-down. It does nothing for crashes.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: hello-world
+  namespace: web
+spec:
+  # ⚠️ minAvailable MUST be less than replicas, or a node can never drain and
+  # your node-group upgrade hangs for hours. 3 replicas -> minAvailable 2.
+  minAvailable: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: hello-world
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: hello-world
+  namespace: web
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: hello-world
+
+  minReplicas: 3
+  maxReplicas: 12
+
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          # 60% OF THE REQUEST, not of the node. Our request is 50m, so this
+          # scales up when average usage passes 30m per pod.
+          averageUtilization: 60
+
+  behavior:
+    scaleUp:
+      # React fast to traffic spikes.
+      stabilizationWindowSeconds: 30
+      policies:
+        - { type: Percent, value: 100, periodSeconds: 30 }   # double at most every 30s
+    scaleDown:
+      # Scale down SLOWLY. Aggressive scale-down causes flapping: you remove
+      # capacity, latency rises, you add it back, repeat.
+      stabilizationWindowSeconds: 300
+      policies:
+        - { type: Percent, value: 50, periodSeconds: 60 }

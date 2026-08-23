@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: hello-world
+  namespace: web
+  labels:
+    app.kubernetes.io/name: hello-world
+spec:
+  # ClusterIP = an internal-only virtual IP. This is the right default.
+  # Change it to LoadBalancer ONLY if you have no ingress controller, and
+  # understand you are putting it straight on the internet.
+  type: ClusterIP
+
+  # This selector is what actually wires the Service to pods. It matches POD
+  # labels. If it matches nothing, `kubectl get endpoints` is empty and every
+  # request returns "connection refused" with no other clue.
+  selector:
+    app.kubernetes.io/name: hello-world
+
+  ports:
+    - name: http          # the NAME an Ingress or ServiceMonitor refers to
+      port: 80            # the port the Service listens on
+      targetPort: http    # the NAMED container port -> 8080
+      protocol: TCP
+    - name: metrics
+      port: 9113
+      targetPort: metrics
+      protocol: TCP

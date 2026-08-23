@@ -1,0 +1,41 @@
+# OPTIONAL - requires the AWS Load Balancer Controller to be installed.
+# Without it this Ingress sits with no ADDRESS forever.
+#
+# Apply with:  kubectl apply -f 07-ingress.yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: hello-world
+  namespace: web
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    # "ip" routes straight to pod IPs (faster, and required on Fargate).
+    # "instance" routes to NodePorts and adds an extra hop.
+    alb.ingress.kubernetes.io/target-type: ip
+
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80}]'
+    alb.ingress.kubernetes.io/healthcheck-path: /healthz
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: '15'
+
+    # ⭐ ALWAYS restrict this. Default is the entire internet.
+    alb.ingress.kubernetes.io/inbound-cidrs: 0.0.0.0/0
+
+    # Share ONE ALB across every Ingress with the same group name.
+    # Ten Ingresses without this = ten ALBs = ~$160/month.
+    alb.ingress.kubernetes.io/group.name: shared-public
+
+    # For production add these and drop the HTTP listener:
+    # alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:...
+    # alb.ingress.kubernetes.io/ssl-redirect: '443'
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: hello-world
+                port:
+                  name: http     # the Service port NAME

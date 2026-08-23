@@ -1,0 +1,34 @@
+# PrometheusRule is a CRD from the Prometheus Operator. Put alerts in git
+# next to the app they protect - that is the whole point of GitOps.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: demo-app-rules
+  labels:
+    app.kubernetes.io/name: demo-app
+spec:
+  groups:
+    - name: demo-app.rules
+      rules:
+        - alert: DemoAppTargetDown
+          # `up` is 1 if the last scrape worked, 0 if it failed.
+          expr: up{job="demo-app"} == 0
+          # Must stay true for 5 minutes before firing. This kills flapping.
+          for: 5m
+          labels:
+            severity: warning
+            team: platform
+          annotations:
+            summary: "demo-app instance {{ $labels.instance }} is not responding"
+            description: "Prometheus has not scraped {{ $labels.instance }} for 5 minutes."
+            runbook_url: "https://wiki.example.com/runbooks/demo-app-down"
+
+        - alert: DemoAppHighMemory
+          expr: |
+            sum by (pod) (
+              container_memory_working_set_bytes{namespace="demo", container="exporter"}
+            ) > 55e6
+          for: 10m
+          labels: { severity: warning, team: platform }
+          annotations:
+            summary: "demo-app pod {{ $labels.pod }} near its memory limit"
